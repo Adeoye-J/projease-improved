@@ -1,0 +1,243 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum WorkspaceRole {
+  ADMIN
+  MEMBER
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+}
+
+enum TaskType {
+  TASK
+  BUG
+  FEATURE
+  IMPROVEMENT
+  OTHER
+}
+
+enum ProjectStatus {
+  ACTIVE
+  PLANNING
+  COMPLETED
+  ON_HOLD
+  CANCELLED
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+model User {
+  id        String   @id
+  name      String
+  email     String   @unique
+  image     String   @default("")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspaces      WorkspaceMember[]
+  projects        Project[]         @relation("ProjectOwner")
+  tasks           Task[]            @relation("TaskAssignee")
+  comments        Comment[]
+  ownedWorkspaces Workspace[]
+  ProjectMember   ProjectMember[]
+  activities      Activity[]
+  notifications   Notification[]
+  attachments     Attachment[]
+}
+
+model Workspace {
+  id          String   @id
+  name        String
+  slug        String   @unique
+  description String?
+  settings    Json     @default("{}")
+  ownerId     String
+  createdAt   DateTime @default(now())
+  image_url   String   @default("")
+  updatedAt   DateTime @updatedAt
+
+  members      WorkspaceMember[]
+  projects     Project[]
+  subscription Subscription?
+  payments     Payment[]
+  attachments  Attachment[]
+  owner        User              @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+}
+
+model WorkspaceMember {
+  id          String        @id @default(uuid())
+  userId      String
+  workspaceId String
+  message     String        @default("")
+  role        WorkspaceRole @default(MEMBER)
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId]) // prevent duplicate membership
+}
+
+model Project {
+  id          String          @id @default(uuid())
+  name        String
+  description String?
+  priority    Priority        @default(MEDIUM)
+  status      ProjectStatus   @default(ACTIVE)
+  start_date  DateTime?
+  end_date    DateTime?
+  team_lead   String
+  workspaceId String
+  progress    Int             @default(0)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  members     ProjectMember[]
+  activities  Activity[]
+  attachments Attachment[]
+
+  owner     User      @relation("ProjectOwner", fields: [team_lead], references: [id], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  tasks     Task[]
+}
+
+model ProjectMember {
+  id        String  @id @default(uuid())
+  userId    String
+  projectId String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, projectId]) // prevent duplicate membership
+}
+
+model Task {
+  id          String     @id @default(uuid())
+  projectId   String
+  title       String
+  description String?
+  status      TaskStatus @default(TODO)
+  type        TaskType   @default(TASK)
+  priority    Priority   @default(MEDIUM)
+  assigneeId  String
+  due_date    DateTime
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  project     Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  assignee    User         @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: Cascade)
+  comments    Comment[]
+  attachments Attachment[]
+}
+
+model Comment {
+  id        String   @id @default(uuid())
+  content   String
+  userId    String
+  taskId    String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+}
+
+// Who did what in a project (shown on the project's Activity tab)
+model Activity {
+  id        String   @id @default(uuid())
+  projectId String
+  userId    String
+  action    String // e.g. task.created, task.status_changed
+  message   String // human-readable, without the actor's name: `moved "X" from To do to Done`
+  createdAt DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+}
+
+// In-app notifications for one user (the bell in the top bar)
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  type      String // task.assigned, comment.added, project.member_added, ...
+  message   String
+  link      String? // in-app path to open
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read, createdAt])
+}
+
+// Billing state of a workspace. No row = Free plan. Written only by the payment provider's webhook.
+model Subscription {
+  id                     String    @id @default(uuid())
+  workspaceId            String    @unique
+  plan                   String    @default("PRO") // FREE | PRO
+  status                 String    @default("ACTIVE") // ACTIVE | TRIALING | PAST_DUE | CANCELED
+  provider               String? // stripe | paystack | flutterwave ...
+  providerCustomerId     String?
+  providerSubscriptionId String?
+  currentPeriodEnd       DateTime?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+// One checkout attempt. The row is created before the customer is sent to the payment page and is only
+// marked SUCCESSFUL after the provider confirms the payment server-to-server (idempotent: see billing/payments.js).
+model Payment {
+  id                    String    @id @default(uuid())
+  workspaceId           String
+  userId                String // who started the checkout
+  txRef                 String    @unique // our reference, sent to the provider
+  interval              String // MONTHLY | ANNUAL
+  currency              String // NGN | USD
+  amount                Int // in the currency's major unit (naira / dollars)
+  status                String    @default("PENDING") // PENDING | SUCCESSFUL | FAILED
+  providerTransactionId String?   @unique
+  createdAt             DateTime  @default(now())
+  paidAt                DateTime?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+}
+
+// A file attached to a task. The file itself lives in Cloudinary (private "authenticated" delivery).
+model Attachment {
+  id           String   @id @default(uuid())
+  taskId       String
+  projectId    String
+  workspaceId  String
+  uploaderId   String
+  filename     String
+  mimeType     String
+  size         Int // bytes, as measured by Cloudinary (never trusted from the browser)
+  publicId     String   @unique
+  resourceType String // image | raw
+  format       String? // needed to build download links for images
+  createdAt    DateTime @default(now())
+
+  task      Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  project   Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  uploader  User      @relation(fields: [uploaderId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@index([workspaceId])
+}
