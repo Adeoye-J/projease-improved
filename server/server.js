@@ -49,6 +49,7 @@ app.use((error, req, res, next) => { // eslint-disable-line no-unused-vars
     res.status(status).json({ message: status >= 500 ? "Something went wrong. Please try again." : "Invalid request" })
 })
 
-const PORT = process.env.PORT || 5000
+// const PORT = process.env.PORT || 5000 
+const PORT = process.env.PORT 
 
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`))
